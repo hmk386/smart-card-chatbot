@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import io
 import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+import chatbot
 import engine
 
 
@@ -205,6 +208,111 @@ class TestPersonaEndToEnd(unittest.TestCase):
             synergy = engine.evaluate_two_card_synergy(p["owned_card_ids"], self.cards, self.benefits_map, p["transactions"], top_n=5)
             self.assertEqual(len(synergy), 5)
             self.assertTrue(all(s["new_card_id"] not in set(p["owned_card_ids"]) for s in synergy))
+
+
+class TestChatbotParsersAndFallback(unittest.TestCase):
+    def test_online_url_domain_html_and_ssrf_guard(self) -> None:
+        # 1) 주요 도메인 즉시 매핑
+        res_cp = chatbot.parse_online_url("https://www.coupang.com/vp/products/123")
+        self.assertEqual(res_cp["merchant_name"], "쿠팡")
+        self.assertEqual(res_cp["category"], "온라인쇼핑")
+        self.assertEqual(res_cp["source"], "domain")
+
+        # 2) 미등록 도메인 HTML 크롤링 모킹
+        mock_resp = SimpleNamespace(
+            status_code=200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            encoding="utf-8",
+            text="<html><head><title>강원 스페셜티 커피 로스터스</title></head><body><h1>원두 쇼핑</h1></body></html>",
+        )
+        with patch("chatbot.requests.get", return_value=mock_resp):
+            res_html = chatbot.parse_online_url("https://kw-roasters.example.kr/item/1")
+        self.assertEqual(res_html["category"], "카페")
+        self.assertEqual(res_html["source"], "html")
+
+        # 3) 내부 IP / 비허용 스킴 SSRF 차단 + 302 내부 리다이렉트 차단
+        for bad in ("http://127.0.0.1:8000/admin", "http://localhost/test", "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                chatbot.parse_online_url(bad)
+        redirect_resp = SimpleNamespace(status_code=302, headers={"Location": "http://127.0.0.1:8501/secret"})
+        with patch("chatbot.requests.get", return_value=redirect_resp):
+            res_redir = chatbot.parse_online_url("https://redirect.example.kr/go")
+        self.assertEqual(res_redir["source"], "fallback")
+
+    def test_offline_input_and_clarification(self) -> None:
+        # 업종 직접 선택
+        r1 = chatbot.parse_offline_input(category="외식", merchant_name="효자동 돈까스")
+        self.assertEqual(r1["category"], "외식")
+        self.assertFalse(r1["needs_clarification"])
+
+        # 업종 미선택 + 상호 키워드 자동 판별
+        r2 = chatbot.parse_offline_input(category="", merchant_name="스타벅스 강원대점")
+        self.assertEqual(r2["category"], "카페")
+        self.assertFalse(r2["needs_clarification"])
+
+        # 둘 다 모호하면 되묻기
+        r3 = chatbot.parse_offline_input(category="", merchant_name="미확인상점")
+        self.assertTrue(r3["needs_clarification"])
+
+    def test_checkout_image_multimodal_mock_and_fallback(self) -> None:
+        # Mock Gemini JSON 응답 (코드 펜스 + 쉼표 문자열 금액 포함)
+        fake_client = MagicMock()
+        fake_client.models.generate_content.return_value = SimpleNamespace(
+            text='```json\n{"merchant_name": "무신사", "category": "온라인쇼핑", "amount_krw": "59,000원", "items_summary": "후드티 1건"}\n```'
+        )
+        res_ok = chatbot.parse_online_checkout_image(object(), client=fake_client, filename="pay.png")
+        self.assertFalse(res_ok["fallback"])
+        self.assertEqual(res_ok["merchant_name"], "무신사")
+        self.assertEqual(res_ok["amount_krw"], 59_000)
+
+        # 파일명 폴백: 금액 힌트는 읽되 날짜 스크린샷명은 0원으로 안전 처리
+        res_fb = chatbot.parse_online_checkout_image(None, client=None, filename="coupang_42000.png")
+        self.assertTrue(res_fb["fallback"])
+        self.assertEqual(res_fb["category"], "온라인쇼핑")
+        self.assertEqual(res_fb["amount_krw"], 42_000)
+
+        res_date = chatbot.parse_online_checkout_image(None, client=None, filename="Screenshot_20261129_153022.png")
+        self.assertEqual(res_date["amount_krw"], 0)
+
+    def test_chat_intent_and_amount_parser(self) -> None:
+        self.assertEqual(chatbot.extract_amount_krw("음식점 2만 5천원"), 25_000)
+        self.assertEqual(chatbot.extract_amount_krw("배달 2만5000원"), 25_000)
+        self.assertEqual(chatbot.extract_amount_krw("카페 1.5만원"), 15_000)
+        self.assertEqual(chatbot.parse_chat_intent("페르소나 B로 바꿔줘")["persona_key"], "B")
+        self.assertEqual(chatbot.parse_chat_intent("내 결제내역 분석해서 연회비 1만원 이하 카드 추천해줘")["intent"], "history_recommend")
+        self.assertEqual(chatbot.parse_chat_intent("전월실적 30만원 채웠어?")["intent"], "performance_check")
+        q = chatbot.parse_chat_intent("스타벅스 1만원 결제할건데 뭐 써?")
+        self.assertEqual(q["intent"], "payment_query")
+        self.assertEqual(q["category"], "카페")
+        self.assertEqual(q["amount_krw"], 10_000)
+
+    def test_chatbot_demo_fallback_and_runtime_error_recovery(self) -> None:
+        # 1) API 키 미입력 -> 데모 폴백 모드
+        with patch.dict("os.environ", {"GOOGLE_API_KEY": "", "GEMINI_API_KEY": ""}, clear=False):
+            bot = chatbot.SmartCardChatbot(api_key="")
+        self.assertTrue(bot.is_demo_fallback)
+        ans = bot.reply("스타벅스 1만원", engine_context="### 결제 전 비교\n노리 체크카드 525원")
+        self.assertIn("데모 폴백 모드", ans)
+        self.assertIn("노리 체크카드", ans)
+
+        # 2) 일시적 예외(429) 시 해당 턴만 폴백하고 다음 정상 턴에서 자동 복구
+        bot.is_demo_fallback = False
+        bot.chat = MagicMock()
+        bot.chat.send_message.side_effect = [RuntimeError("429 RESOURCE_EXHAUSTED"), SimpleNamespace(text="정상 복구 응답")]
+        recovered = bot.reply("추천해줘", engine_context="원카드 1위: 첵첵 체크카드")
+        self.assertFalse(bot.is_demo_fallback)
+        self.assertIn("첵첵 체크카드", recovered)
+        self.assertEqual(bot.reply("다시 질문"), "정상 복구 응답")
+
+        # 3) 스트리밍 중도 끊김 안내 검증
+        def broken_stream(_prompt):
+            yield SimpleNamespace(text="첫 문장")
+            raise RuntimeError("stream interrupted")
+
+        bot.chat.send_message_stream.side_effect = broken_stream
+        streamed = "".join(bot.reply_stream("질문"))
+        self.assertIn("첫 문장", streamed)
+        self.assertIn("일시 오류", streamed)
 
 
 if __name__ == "__main__":
