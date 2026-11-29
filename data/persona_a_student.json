@@ -1,7 +1,7 @@
 {
   "persona_id": "persona_a_student",
   "name": "페르소나 A (강원대 대학생)",
-  "description": "춘천 강원대 일대(효자동·석사동·명동) 생활, 체크카드 2장 사용, 월 평균 약 58만원 소비",
+  "description": "춘천 강원대 일대(효자동·석사동·명동) 생활, 체크카드 2장 사용, 월 평균 약 52만원 소비",
   "reference_month": "2026-11",
   "owned_card_ids": [
     "kb-01664",
