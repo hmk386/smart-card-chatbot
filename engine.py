@@ -210,13 +210,11 @@ def load_catalog(
     return cards, benefits_map
 
 
-def load_persona(path_or_key: str | Path) -> dict[str, Any]:
+def load_persona(path_or_key: str | Path = "A") -> dict[str, Any]:
     """원시 마이데이터 페르소나 JSON 로드 (사전 계산 정답 필드 금지 검증 포함)."""
     key_map = {
         "A": DATA_DIR / "persona_a_student.json",
-        "B": DATA_DIR / "persona_b_worker.json",
         "persona_a_student": DATA_DIR / "persona_a_student.json",
-        "persona_b_worker": DATA_DIR / "persona_b_worker.json",
     }
     path = key_map.get(str(path_or_key), Path(path_or_key))
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -226,6 +224,61 @@ def load_persona(path_or_key: str | Path) -> dict[str, Any]:
         if extra:
             raise ValueError(f"원시 마이데이터에 금지된 사전 계산 필드가 포함됨: {extra}")
     return data
+
+
+def with_persona_cards(
+    cards: dict[str, dict[str, Any]],
+    benefits_map: dict[str, list[dict[str, Any]]],
+    persona: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """KNIME SSOT CSV를 수정하지 않고 페르소나의 보유 카드 스펙(owned_card_specs)을 카탈로그에 병합합니다."""
+    specs = persona.get("owned_card_specs") or []
+    if not specs:
+        return cards, benefits_map
+    merged_cards = dict(cards)
+    merged_benefits = {k: list(v) for k, v in benefits_map.items()}
+    for spec in specs:
+        cid = spec["card_id"]
+        merged_cards[cid] = {
+            "card_id": cid,
+            "issuer": spec.get("issuer", ""),
+            "name": spec.get("name", cid),
+            "type": spec.get("type", "credit"),
+            "image_url": spec.get("image_url", ""),
+            "source_url": spec.get("source_url", ""),
+            "annual_fee_domestic": int(spec.get("annual_fee_domestic", 0)),
+            "annual_fee_overseas": int(spec.get("annual_fee_overseas", spec.get("annual_fee_domestic", 0))),
+            "performance_min_krw": int(spec.get("performance_min_krw", 0)),
+            "performance_tiers": list(spec.get("performance_tiers", [])),
+            "performance_excluded": list(spec.get("performance_excluded", [])),
+            "excludes_benefited_tx": bool(spec.get("excludes_benefited_tx", False)),
+            "monthly_cap_krw": int(spec.get("monthly_cap_krw", 0)),
+            "monthly_cap_notes": spec.get("monthly_cap_notes", ""),
+            "reward_schedule_method": spec.get("reward_schedule_method", ""),
+            "summary": spec.get("summary", ""),
+            "caveats": spec.get("caveats", ""),
+            "extracted_at": "",
+            "extraction_confidence": 1.0,
+        }
+        merged_benefits[cid] = [
+            {
+                "benefit_id": b.get("benefit_id", f"{cid}-b{i}"),
+                "card_id": cid,
+                "title": b.get("title", ""),
+                "category": b.get("category", "기타"),
+                "merchants": list(b.get("merchants", [])),
+                "reward_type": b.get("reward_type", "cashback_percent"),
+                "reward_value": float(b.get("reward_value", 0)),
+                "min_transaction_krw": int(b.get("min_transaction_krw", 0)),
+                "max_count_per_day": int(b.get("max_count_per_day", 0)),
+                "max_count_per_month": int(b.get("max_count_per_month", 0)),
+                "monthly_cap_krw": int(b.get("monthly_cap_krw", 0)),
+                "required_performance_min_krw": int(b.get("required_performance_min_krw", 0)),
+                "notes": b.get("notes", ""),
+            }
+            for i, b in enumerate(spec.get("benefits", []), 1)
+        ]
+    return merged_cards, merged_benefits
 
 
 def transactions_to_csv(transactions: list[dict[str, Any]]) -> str:

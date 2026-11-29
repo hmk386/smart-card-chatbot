@@ -1,4 +1,4 @@
-"""engine.py 단위 테스트 (SSOT 정합성 · 합성 픽스처 계산 · 페르소나 A/B 동적 검증)."""
+"""engine.py 단위 테스트 (SSOT 정합성 · 합성 픽스처 계산 · 페르소나 A 동적 검증)."""
 
 from __future__ import annotations
 
@@ -35,15 +35,15 @@ class TestCatalogAndPersonaIntegrity(unittest.TestCase):
             engine.transactions_from_csv("foo,bar\n1,2\n")
 
     def test_persona_raw_schema_and_csv_roundtrip(self) -> None:
-        for key in ("A", "B"):
-            p = engine.load_persona(key)
-            self.assertEqual(len(p["owned_card_ids"]), 2)
-            for cid in p["owned_card_ids"]:
-                self.assertIn(cid, self.cards)
-            csv_str = engine.transactions_to_csv(p["transactions"])
-            restored = engine.transactions_from_csv(csv_str)
-            self.assertEqual(len(restored), len(p["transactions"]))
-            self.assertEqual(restored[0]["amount_krw"], p["transactions"][0]["amount_krw"])
+        p = engine.load_persona("A")
+        all_cards, _ = engine.with_persona_cards(self.cards, self.benefits_map, p)
+        self.assertEqual(len(p["owned_card_ids"]), 2)
+        for cid in p["owned_card_ids"]:
+            self.assertIn(cid, all_cards)
+        csv_str = engine.transactions_to_csv(p["transactions"])
+        restored = engine.transactions_from_csv(csv_str)
+        self.assertEqual(len(restored), len(p["transactions"]))
+        self.assertEqual(restored[0]["amount_krw"], p["transactions"][0]["amount_krw"])
 
 
 class TestSyntheticEngineFormulas(unittest.TestCase):
@@ -163,51 +163,67 @@ class TestSyntheticEngineFormulas(unittest.TestCase):
 class TestPersonaEndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.cards, cls.benefits_map = engine.load_catalog()
+        cls.catalog_cards, cls.catalog_benefits = engine.load_catalog()
         cls.pa = engine.load_persona("A")
-        cls.pb = engine.load_persona("B")
+        cls.cards, cls.benefits_map = engine.with_persona_cards(cls.catalog_cards, cls.catalog_benefits, cls.pa)
 
-    def test_persona_a_boundary_exclusion(self) -> None:
-        kb = self.cards["kb-01664"]
-        perf = engine.calculate_card_performance(kb, self.benefits_map["kb-01664"], self.pa["transactions"], "2026-10")
-        self.assertEqual(perf["total_spend_krw"], 325_000)
-        self.assertEqual(perf["rule_excluded_krw"], 50_000)
-        self.assertEqual(perf["recognized_perf_krw"], 275_000)
-        self.assertTrue(perf["is_min_met"])  # 20만 충족
-        self.assertEqual(perf["next_tier_goal_krw"], 300_000)  # 30만 구간 경계 미달
+    def test_persona_a_cap_fill_80_and_20_percent(self) -> None:
+        # 전가맹점 2% 카드(신한카드 Hi-Point Plan+): 2026-11 누적 20,000 / 25,000원 (80% 사용, 잔여 5,000원)
+        all_card = self.cards["shinhan-POLE1N"]
+        st_all = engine.calculate_remaining_caps(all_card, self.benefits_map["shinhan-POLE1N"], self.pa["transactions"], "2026-10", "2026-11")
+        self.assertEqual(st_all["prev_perf"]["rule_excluded_krw"], 50_000)
+        self.assertEqual(st_all["used_capped_krw"], 20_000)
+        self.assertEqual(st_all["total_cap_krw"], 25_000)
+        self.assertEqual(st_all["remaining_total_cap_krw"], 5_000)
 
-    def test_persona_b_benefited_tx_trap_triggered(self) -> None:
-        bc = self.cards["bc-103112-050"]
-        perf = engine.calculate_card_performance(bc, self.benefits_map["bc-103112-050"], self.pb["transactions"], "2026-10")
-        self.assertEqual(perf["total_spend_krw"], 455_000)
-        self.assertGreater(perf["benefited_tx_excluded_krw"], 150_000)
-        self.assertLess(perf["recognized_perf_krw"], 300_000)
-        self.assertFalse(perf["is_min_met"])  # 총결제 > 30만이나 함정 제외로 미충족!
+        # 네이버페이 5% 카드(네이버 현대카드 Edition3): 2026-10 공과금 제외 후 42만 충족, 2026-11 누적 4,000 / 20,000원 (20% 사용, 잔여 16,000원)
+        np_card = self.cards["hyundai-NVE3"]
+        st_np = engine.calculate_remaining_caps(np_card, self.benefits_map["hyundai-NVE3"], self.pa["transactions"], "2026-10", "2026-11")
+        self.assertEqual(st_np["prev_perf"]["rule_excluded_krw"], 30_000)
+        self.assertEqual(st_np["prev_perf"]["recognized_perf_krw"], 420_000)
+        self.assertTrue(st_np["prev_perf"]["is_min_met"])
+        self.assertEqual(st_np["used_capped_krw"], 4_000)
+        self.assertEqual(st_np["total_cap_krw"], 20_000)
+        self.assertEqual(st_np["remaining_total_cap_krw"], 16_000)
 
     def test_payment_comparison_owned_only(self) -> None:
-        res = engine.recommend_owned_cards_for_payment(
+        # 1) 일반 가맹점 -> 전가맹점 2% 카드 추천
+        res_cafe = engine.recommend_owned_cards_for_payment(
             self.pa["owned_card_ids"], self.cards, self.benefits_map, self.pa["transactions"],
             merchant_name="스타벅스 강원대점", category="카페", channel="offline", amount_krw=10_000,
         )
-        self.assertEqual(len(res["comparisons"]), 2)
-        self.assertEqual({r["card_id"] for r in res["comparisons"]}, set(self.pa["owned_card_ids"]))
-        self.assertEqual(res["best_discount_card"]["card_id"], "kb-01664")
-        # 2026-11 누적 할인 9,475원 사용 -> 통합 한도 10,000원 중 잔여 525원만 정밀 적용됨
-        self.assertEqual(res["best_discount_card"]["expected_discount_krw"], 525)
-        self.assertEqual(res["best_discount_card"]["remaining_benefit_cap_krw"], 0)
+        self.assertEqual(len(res_cafe["comparisons"]), 2)
+        self.assertEqual(res_cafe["best_discount_card"]["card_id"], "shinhan-POLE1N")
+        self.assertEqual(res_cafe["best_discount_card"]["expected_discount_krw"], 200)
+        self.assertEqual(res_cafe["best_discount_card"]["remaining_benefit_cap_krw"], 4_800)
+
+        # 2) 일반 가맹점 고액 결제 -> 80% 소진 후 잔여 5,000원 한도 적용
+        res_big = engine.recommend_owned_cards_for_payment(
+            self.pa["owned_card_ids"], self.cards, self.benefits_map, self.pa["transactions"],
+            merchant_name="신세계백화점", category="백화점", channel="offline", amount_krw=300_000,
+        )
+        self.assertEqual(res_big["best_discount_card"]["expected_discount_krw"], 5_000)
+        self.assertEqual(res_big["best_discount_card"]["remaining_benefit_cap_krw"], 0)
+
+        # 3) 네이버페이 결제 -> 네이버 현대카드 Edition3 (5%) 추천
+        res_np = engine.recommend_owned_cards_for_payment(
+            self.pa["owned_card_ids"], self.cards, self.benefits_map, self.pa["transactions"],
+            merchant_name="네이버페이 스마트스토어", category="간편결제", channel="online", amount_krw=50_000,
+        )
+        self.assertEqual(res_np["best_discount_card"]["card_id"], "hyundai-NVE3")
+        self.assertEqual(res_np["best_discount_card"]["expected_discount_krw"], 2_500)
+        self.assertEqual(res_np["best_discount_card"]["remaining_benefit_cap_krw"], 13_500)
 
     def test_single_top10_and_two_card_synergy(self) -> None:
-        for p in (self.pa, self.pb):
-            top10 = engine.evaluate_single_cards(self.cards, self.benefits_map, p["transactions"], top_n=10)
-            self.assertEqual(len(top10), 10)
-            nets = [r["annual_net_benefit_krw"] for r in top10]
-            self.assertEqual(nets, sorted(nets, reverse=True))
-            # 보수 한도 가드로 비현실적 과장(예: 연 100만원 초과) 방지 검증
-            self.assertLess(top10[0]["annual_net_benefit_krw"], 700_000)
+        top10 = engine.evaluate_single_cards(self.catalog_cards, self.catalog_benefits, self.pa["transactions"], top_n=10)
+        self.assertEqual(len(top10), 10)
+        nets = [r["annual_net_benefit_krw"] for r in top10]
+        self.assertEqual(nets, sorted(nets, reverse=True))
+        self.assertLess(top10[0]["annual_net_benefit_krw"], 700_000)
 
-            synergy = engine.evaluate_two_card_synergy(p["owned_card_ids"], self.cards, self.benefits_map, p["transactions"], top_n=5)
-            self.assertEqual(len(synergy), 5)
-            self.assertTrue(all(s["new_card_id"] not in set(p["owned_card_ids"]) for s in synergy))
+        synergy = engine.evaluate_two_card_synergy(self.pa["owned_card_ids"], self.cards, self.benefits_map, self.pa["transactions"], top_n=5)
+        self.assertEqual(len(synergy), 5)
+        self.assertTrue(all(s["new_card_id"] not in set(self.pa["owned_card_ids"]) for s in synergy))
 
 
 class TestChatbotParsersAndFallback(unittest.TestCase):
@@ -278,10 +294,15 @@ class TestChatbotParsersAndFallback(unittest.TestCase):
         self.assertEqual(chatbot.extract_amount_krw("음식점 2만 5천원"), 25_000)
         self.assertEqual(chatbot.extract_amount_krw("배달 2만5000원"), 25_000)
         self.assertEqual(chatbot.extract_amount_krw("카페 1.5만원"), 15_000)
-        self.assertEqual(chatbot.parse_chat_intent("페르소나 B로 바꿔줘")["persona_key"], "B")
+        self.assertEqual(chatbot.parse_online_url("https://smartstore.naver.com/shop/1")["merchant_name"], "네이버쇼핑(네이버페이)")
+        self.assertEqual(chatbot.parse_chat_intent("카드추천해줘")["intent"], "history_recommend")
         self.assertEqual(chatbot.parse_chat_intent("내 결제내역 분석해서 연회비 1만원 이하 카드 추천해줘")["intent"], "history_recommend")
         self.assertEqual(chatbot.parse_chat_intent("전월실적 30만원 채웠어?")["intent"], "performance_check")
-        q = chatbot.parse_chat_intent("스타벅스 1만원 결제할건데 뭐 써?")
+        self.assertEqual(chatbot.parse_chat_intent("내 실적 알려줘")["intent"], "performance_check")
+        self.assertEqual(chatbot.parse_chat_intent("마이데이터 보여줘")["intent"], "performance_check")
+        self.assertEqual(chatbot.parse_chat_intent("www.coupang.com 3만원")["intent"], "payment_url")
+        self.assertEqual(chatbot.parse_chat_intent("강원도 춘천시 효자동 123")["intent"], "payment_query")
+        q = chatbot.parse_chat_intent("스타벅스 1만원 카드 추천")
         self.assertEqual(q["intent"], "payment_query")
         self.assertEqual(q["category"], "카페")
         self.assertEqual(q["amount_krw"], 10_000)

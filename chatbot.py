@@ -47,9 +47,10 @@ DOMAIN_MAP: dict[str, tuple[str, str]] = {
     "11st.co.kr": ("11번가", "온라인쇼핑"),
     "gmarket.co.kr": ("G마켓", "온라인쇼핑"),
     "auction.co.kr": ("옥션", "온라인쇼핑"),
-    "shopping.naver.com": ("네이버쇼핑", "온라인쇼핑"),
-    "brand.naver.com": ("네이버쇼핑", "온라인쇼핑"),
-    "smartstore.naver.com": ("네이버쇼핑", "온라인쇼핑"),
+    "shopping.naver.com": ("네이버쇼핑(네이버페이)", "간편결제"),
+    "brand.naver.com": ("네이버쇼핑(네이버페이)", "간편결제"),
+    "smartstore.naver.com": ("네이버쇼핑(네이버페이)", "간편결제"),
+    "pay.naver.com": ("네이버페이", "간편결제"),
     "kurly.com": ("마켓컬리", "온라인쇼핑"),
     "oliveyoung.co.kr": ("올리브영", "기타"),
     "kyobobook.co.kr": ("교보문고", "여가/문화"),
@@ -394,28 +395,28 @@ def parse_offline_input(category: str = "", merchant_name: str = "") -> dict[str
 
 
 def parse_chat_intent(text: str) -> dict[str, Any]:
-    """자연어 채팅에서 의도(페르소나 전환 / 결제내역 추천 / 실적 점검 / 결제 전 비교)를 추출합니다."""
+    """자연어 채팅에서 의도(결제내역 추천 / 실적 점검 / 결제 전 비교)를 추출합니다."""
     raw = _clean(text)
     low = raw.lower()
 
-    if re.search(r"페르소나\s*[ab]|(대학생|사회초년생|직장인).{0,6}(바꿔|전환|변경)", low):
-        target = "B" if re.search(r"페르소나\s*b|사회초년생|직장인", low) else "A"
-        return {"intent": "switch_persona", "persona_key": target, "raw_text": raw}
-
-    url_m = re.search(r"https?://\S+", raw)
+    url_m = re.search(r"(?:https?://|www\.)\S+", raw, re.I)
     amt = extract_amount_krw(raw)
     if url_m:
         return {"intent": "payment_url", "url": url_m.group(0).rstrip(".,)"), "amount_krw": amt, "raw_text": raw}
 
-    # 실적·결제내역 추천 의도는 금액 숫자("30만원", "연회비 1만원")가 포함돼도 우선 분기
+    kw, cat = classify_merchant_text(raw)
+
+    # 결제내역/카드 추천 의도 (구체적 가맹점+금액이 함께 있으면 결제 전 비교 우선)
     if re.search(r"(결제\s*내역|소비\s*내역|소비\s*패턴).{0,20}(분석|추천)|원카드|투카드|최적\s*카드", raw):
         return {"intent": "history_recommend", "raw_text": raw}
+    if re.search(r"카드\s*추천", raw) and not (amt > 0 and cat != "기타"):
+        return {"intent": "history_recommend", "raw_text": raw}
 
-    if re.search(r"전월\s*실적|당월\s*실적|실적\s*(현황|확인|얼마|함정|채웠)|잔여\s*한도", raw):
+    if re.search(r"전월\s*실적|당월\s*실적|내\s*실적|실적\s*(현황|확인|얼마|함정|채웠|알려|보여|조회|점검)|잔여\s*한도|마이데이터|내\s*카드|보유\s*카드|거래\s*내역", raw):
         return {"intent": "performance_check", "raw_text": raw}
 
-    kw, cat = classify_merchant_text(raw)
-    if amt > 0 or cat != "기타":
+    is_offline_addr = bool(re.search(r"(?:시|군|구)\s+\S+(?:동|로|길|읍|면)", raw))
+    if amt > 0 or cat != "기타" or is_offline_addr:
         channel = "online" if (cat in ONLINE_CATEGORIES or "온라인" in low) else "offline"
         return {
             "intent": "payment_query",
@@ -427,6 +428,32 @@ def parse_chat_intent(text: str) -> dict[str, Any]:
         }
 
     return {"intent": "general", "raw_text": raw}
+
+
+def format_performance_context(persona_name: str, items: list[dict[str, Any]]) -> str:
+    """보유 카드별 전월/당월 실적·함정·할인한도 사용률을 마크다운으로 변환합니다."""
+    lines = [
+        f"### {persona_name} 보유 카드 실적 및 할인 한도 현황",
+        "| 카드명 | 전월 인정실적(제외) | 당월 인정실적 | 당월 할인한도 사용(잔여) | 상태 |",
+        "| --- | --- | ---: | --- | --- |",
+    ]
+    for it in items:
+        prev_p = it["prev_perf"]
+        curr_p = it["curr_perf"]
+        excl_note = f"제외 {prev_p['total_excluded_krw']:,}원"
+        if prev_p["benefited_tx_excluded_krw"] > 0:
+            excl_note += f", 함정 {prev_p['benefited_tx_excluded_krw']:,}원"
+        status = "충족" if prev_p["is_min_met"] else f"미충족({prev_p['remaining_to_min_krw']:,}원 부족)"
+        cap_tag = " (추정)" if it["cap_is_estimated"] else ""
+        total_cap = max(it["total_cap_krw"], 1)
+        used_cap = it["used_capped_krw"]
+        pct = round(used_cap / total_cap * 100.0, 1)
+        lines.append(
+            f"| {it['card']['name']} | {prev_p['recognized_perf_krw']:,}원 ({excl_note}) | "
+            f"{curr_p['recognized_perf_krw']:,}원 | "
+            f"**{used_cap:,} / {it['total_cap_krw']:,}원 ({pct:.0f}% 사용)** · 잔여 {it['remaining_total_cap_krw']:,}원{cap_tag} | {status} |"
+        )
+    return "\n".join(lines)
 
 
 def format_payment_context(result: dict[str, Any]) -> str:
@@ -534,9 +561,8 @@ class SmartCardChatbot:
             f"{header}입력하신 내용(`{user_message[:60]}`)을 확인했습니다.\n"
             "아래 예시처럼 질문하시면 보유 카드 비교와 소비 내역 분석을 바로 계산해 드립니다:\n"
             "- 결제 전 비교: `스타벅스 1만원`, `https://www.coupang.com 45000원`\n"
-            "- 실적·함정 확인: `내 전월실적 현황 알려줘`\n"
-            "- 최적 카드 추천: `내 결제내역 분석해서 카드 추천해줘`\n"
-            "- 페르소나 전환: `페르소나 B로 바꿔줘`"
+            "- 실적·함정 확인: `내 실적 알려줘`, `마이데이터 보여줘`\n"
+            "- 최적 카드 추천: `카드추천해줘`, `결제내역 분석해줘`"
         )
 
     def reply(self, user_message: str, engine_context: str = "") -> str:
