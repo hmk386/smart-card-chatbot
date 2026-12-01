@@ -42,8 +42,9 @@ SYSTEM_INSTRUCTION = """당신은 'smart-card-advisor' AI 소비 코치입니다
 1. 제공된 [엔진 계산 결과]의 숫자(예상 할인액, 실효 할인율, 인정 실적, 제외 금액, 연간 순혜택, 피킹률)만 정확히 인용하고 임의로 숫자를 지어내지 마세요.
 2. 카드사의 광고 문구('최대 X만원') 대신 소비 패턴 기준 실효 수치와 약관 함정('혜택받은 거래' 실적 제외, 공과금·상품권 제외, 보수 추정 한도 여부)을 정직하게 알리세요.
 3. 카드 신청을 강권하지 말고, 최종 가입 전 카드사 공식 약관을 확인하도록 안내하세요.
-4. 핵심 결론(추천 카드 1순위와 예상 절약액)을 맨 앞에 1~2문장으로 제시하세요.
-5. 이전 대화 이력의 맥락을 반드시 유지하여 후속 질문에 주제를 바꾸지 말고 이어서 답변하세요."""
+4. 핵심 결론(추천 카드 1순위와 현재 대비 예상 추가 이득)을 맨 앞에 1~2문장으로 제시하세요.
+5. 화면에 이미 추천 카드·차트·비교표가 함께 표시되므로 마크다운 표나 긴 순위 목록을 반복하지 말고, 어떤 카드로 바꾸면 현재 대비 연간/월간 얼마 이득인지와 핵심 이유만 3~4줄 이내로 간결하게 설명하세요.
+6. 이전 대화 이력의 맥락을 반드시 유지하여 후속 질문에 주제를 바꾸지 말고 이어서 답변하세요."""
 
 DOMAIN_MAP: dict[str, tuple[str, str]] = {
     "coupang.com": ("쿠팡", "온라인쇼핑"),
@@ -681,13 +682,31 @@ def format_history_context(
     two_top: list[dict[str, Any]],
 ) -> str:
     """원카드 TOP 5 및 투카드 시너지 분석을 마크다운 요약으로 변환합니다."""
+    base_net = baseline["annual_net_benefit_krw"]
     lines = [
         f"### {persona_name} 결제 내역 기반 카드 추천",
-        f"- **현재 보유 카드 연 순혜택:** {baseline['annual_net_benefit_krw']:,}원 (월 {baseline['monthly_benefit_krw']:,}원, 연회비 {baseline['annual_fee_total_krw']:,}원)",
+        f"- **현재 보유 카드 연 순혜택:** {base_net:,}원 (월 {baseline['monthly_benefit_krw']:,}원, 연회비 {baseline['annual_fee_total_krw']:,}원)",
+    ]
+    if single_top:
+        s1 = single_top[0]
+        s1_label = s1["name"] if s1["issuer"] in s1["name"] else f"{s1['issuer']} {s1['name']}"
+        s1_gain = s1["annual_net_benefit_krw"] - base_net
+        if two_top and two_top[0]["annual_net_benefit_krw"] > s1["annual_net_benefit_krw"]:
+            t1 = two_top[0]
+            lines.append(
+                f"- **최적 추천 결론(투카드 조합):** `{t1['keep_card_name']}` 유지 + `{t1['new_card_name']}` 추가 시 "
+                f"연 **{t1['annual_net_benefit_krw']:,}원** (현재 대비 **{t1['gain_vs_current_krw']:+,}원** / 월 **{round(t1['gain_vs_current_krw'] / 12):+,}원** 이득)"
+            )
+        else:
+            lines.append(
+                f"- **최적 추천 결론(원카드 전환):** `{s1_label}` 1장으로 전환 시 "
+                f"연 **{s1['annual_net_benefit_krw']:,}원** (현재 대비 **{s1_gain:+,}원** / 월 **{round(s1_gain / 12):+,}원** 이득, 피킹률 {s1['picking_rate_pct']:.2f}%)"
+            )
+    lines.extend([
         "\n#### 1) 원카드 TOP 5 (연회비 차감 연간 순혜택)",
         "| 순위 | 카드명 | 유형 | 월 혜택 | 연회비 | 연간 순혜택 | 피킹률 |",
         "| :---: | --- | :---: | ---: | ---: | ---: | ---: |",
-    ]
+    ])
     for i, r in enumerate(single_top[:5], 1):
         card_label = r["name"] if r["issuer"] in r["name"] else f"{r['issuer']} {r['name']}"
         type_kr = {"credit": "신용", "check": "체크"}.get(r["type"], r["type"])

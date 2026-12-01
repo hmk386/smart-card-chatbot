@@ -1257,11 +1257,70 @@ def _render_history_payload(payload: dict[str, Any]) -> None:
     cat_spend = payload["category_monthly"]
 
     base_net = baseline["annual_net_benefit_krw"]
+
+    # 1) 한눈에 보는 최적 추천 결론 카드 (기존 .ska-card-row 디자인 재사용)
+    if top10:
+        s1 = top10[0]
+        s1_net = s1["annual_net_benefit_krw"]
+        s1_title = _display_card_title(s1.get("issuer", ""), s1.get("name", ""))
+        use_two = bool(synergy and synergy[0]["annual_net_benefit_krw"] > s1_net)
+        if use_two:
+            t1 = synergy[0]
+            t1_net = t1["annual_net_benefit_krw"]
+            gain = t1_net - base_net
+            monthly_gain = round(gain / 12)
+            new_title = _display_card_title(t1.get("new_card_issuer", ""), t1.get("new_card_name", ""))
+            hero_name = f"{t1['keep_card_name']} + {new_title}"
+            plate = _plate_html(t1.get("new_card_image_url", ""), new_title)
+            fig_html = (
+                f'연 <span class="ska-num">{gain:+,}</span><span class="ska-rec-unit">원 이득</span>'
+                if gain > 0
+                else f'연 <span class="ska-num">{t1_net:,}</span><span class="ska-rec-unit">원</span>'
+            )
+            meta_html = (
+                f'<span>현재 연 <strong class="ska-num">{base_net:,}</strong>원 → 합산 연 <strong class="ska-num">{t1_net:,}</strong>원</span>'
+                f'<span>월 <strong class="ska-num">{monthly_gain:+,}</strong>원 추가</span>'
+                f'<span>원카드 1위 대비 <strong class="ska-num">{t1["gain_vs_best_single_krw"]:+,}</strong>원</span>'
+            )
+            kicker = "최적 추천 · 투카드 조합"
+        else:
+            gain = s1_net - base_net
+            monthly_gain = round(gain / 12)
+            hero_name = s1_title
+            plate = _plate_html(s1.get("image_url", ""), s1_title)
+            fig_html = (
+                f'연 <span class="ska-num">{gain:+,}</span><span class="ska-rec-unit">원 이득</span>'
+                if gain > 0
+                else f'연 <span class="ska-num">{s1_net:,}</span><span class="ska-rec-unit">원</span>'
+            )
+            meta_html = (
+                f'<span>현재 연 <strong class="ska-num">{base_net:,}</strong>원 → 추천 연 <strong class="ska-num">{s1_net:,}</strong>원</span>'
+                f'<span>월 <strong class="ska-num">{monthly_gain:+,}</strong>원 추가</span>'
+                f'<span>연회비 <strong class="ska-num">{s1["annual_fee_domestic"]:,}</strong>원 차감</span>'
+                f'<span>피킹률 <strong class="ska-num">{s1["picking_rate_pct"]:.2f}%</strong></span>'
+            )
+            kicker = "최적 추천 · 원카드 전환"
+
+        st.markdown(
+            '<div class="ska-card-row">'
+            f"{plate}"
+            "<div>"
+            f'<div class="ska-rec-kicker">{kicker}</div>'
+            f'<div class="ska-rec-card">{html.escape(hero_name)}</div>'
+            f'<div class="ska-rec-figure">{fig_html}</div>'
+            f'<div class="ska-rec-meta">{meta_html}</div>'
+            "</div>"
+            "</div>"
+            '<hr class="ska-divider">',
+            unsafe_allow_html=True,
+        )
+
+    # 2) 현재 vs 원카드 1위 vs 투카드 1위 핵심 3열 비교
     stat_cards = [
         '<div class="ska-stat-card">'
-        '<div class="ska-stat-label">현재 보유 연 순혜택</div>'
+        '<div class="ska-stat-label">현재 보유 (유지 시)</div>'
         f'<div class="ska-stat-value"><span class="ska-num">{base_net:,}</span>원</div>'
-        '<div class="ska-stat-delta">보유 2장 합산 기준</div>'
+        '<div class="ska-stat-delta">보유 2장 합산 연 순혜택</div>'
         "</div>"
     ]
     if top10:
@@ -1270,20 +1329,21 @@ def _render_history_payload(payload: dict[str, Any]) -> None:
         d_cls = "ska-stat-delta ska-stat-delta--pos" if diff_base > 0 else "ska-stat-delta"
         stat_cards.append(
             '<div class="ska-stat-card">'
-            '<div class="ska-stat-label">원카드 1위 연 순혜택</div>'
+            f'<div class="ska-stat-label">원카드 1위 · {html.escape(top10[0]["name"])}</div>'
             f'<div class="ska-stat-value ska-stat-value--accent"><span class="ska-num">{s1_net:,}</span>원</div>'
             f'<div class="{d_cls}">현재 대비 <span class="ska-num">{diff_base:+,}</span>원 · <span style="white-space:nowrap;">피킹률 <span class="ska-num">{top10[0]["picking_rate_pct"]:.2f}%</span></span></div>'
             "</div>"
         )
     if synergy:
         t1_net = synergy[0]["annual_net_benefit_krw"]
+        diff_base_t = t1_net - base_net
         diff_s1 = synergy[0]["gain_vs_best_single_krw"]
         d_cls = "ska-stat-delta ska-stat-delta--pos" if diff_s1 > 0 else "ska-stat-delta"
         stat_cards.append(
             '<div class="ska-stat-card">'
-            '<div class="ska-stat-label">투카드 1위 연 순혜택</div>'
+            f'<div class="ska-stat-label">투카드 1위 · +{html.escape(synergy[0]["new_card_name"])}</div>'
             f'<div class="ska-stat-value"><span class="ska-num">{t1_net:,}</span>원</div>'
-            f'<div class="{d_cls}">원카드 대비 <span class="ska-num">{diff_s1:+,}</span>원</div>'
+            f'<div class="{d_cls}">현재 대비 <span class="ska-num">{diff_base_t:+,}</span>원 (원카드 대비 <span class="ska-num">{diff_s1:+,}</span>원)</div>'
             "</div>"
         )
     st.markdown(f'<div class="ska-stat-grid">{"".join(stat_cards)}</div>', unsafe_allow_html=True)
@@ -1291,72 +1351,74 @@ def _render_history_payload(payload: dict[str, Any]) -> None:
     if top10:
         _render_top5_chart(top10)
 
-    _render_category_rank_list(cat_spend)
+    # 3) 상세 표와 카테고리 지출은 접어서 첫 화면 복잡도 제거
+    with st.expander("상세 비교표 보기 (원카드 TOP 10 · 투카드 시너지 · 소비 내역)", expanded=False):
+        _render_category_rank_list(cat_spend)
 
-    if top10:
-        top3_items = []
-        for idx, card in enumerate(top10[:3]):
-            title = _display_card_title(card.get("issuer", ""), card.get("name", ""))
-            top3_items.append(
-                '<div class="ska-top3-item">'
-                f'{_plate_html(card.get("image_url", ""), title)}'
-                f'<div class="ska-top3-rank"><span class="ska-num">{idx + 1}</span>위</div>'
-                f'<div class="ska-top3-name">{html.escape(title)}</div>'
-                "</div>"
+        if top10:
+            top3_items = []
+            for idx, card in enumerate(top10[:3]):
+                title = _display_card_title(card.get("issuer", ""), card.get("name", ""))
+                top3_items.append(
+                    '<div class="ska-top3-item">'
+                    f'{_plate_html(card.get("image_url", ""), title)}'
+                    f'<div class="ska-top3-rank"><span class="ska-num">{idx + 1}</span>위</div>'
+                    f'<div class="ska-top3-name">{html.escape(title)}</div>'
+                    "</div>"
+                )
+            st.markdown(
+                '<hr class="ska-divider">'
+                '<div class="ska-section-label">원카드 TOP 10 (연회비 차감 연간 순혜택)</div>'
+                f'<div class="ska-top3-grid">{"".join(top3_items)}</div>',
+                unsafe_allow_html=True,
             )
-        st.markdown(
-            '<hr class="ska-divider">'
-            '<div class="ska-section-label">원카드 TOP 10 (연회비 차감 연간 순혜택)</div>'
-            f'<div class="ska-top3-grid">{"".join(top3_items)}</div>',
-            unsafe_allow_html=True,
-        )
-        headers = [
-            ("순위", "center"),
-            ("카드명", ""),
-            ("유형", "center"),
-            ("월 혜택", "num"),
-            ("연회비", "num"),
-            ("연 순혜택", "num"),
-            ("피킹률", "num"),
-        ]
-        top_rows = []
-        for i, r in enumerate(top10, 1):
-            label = _display_card_title(r["issuer"], r["name"])
-            type_kr = CARD_TYPE_LABELS.get(str(r["type"]), str(r["type"]))
-            net_cls = "num accent" if i == 1 else "num"
-            top_rows.append([
-                (f'<span class="ska-num">{i}</span>', "center muted"),
-                (html.escape(label), ""),
-                (html.escape(type_kr), "center muted"),
-                (f'<span class="ska-num">{r["monthly_benefit_krw"]:,}</span>원', "num"),
-                (f'<span class="ska-num">{r["annual_fee_domestic"]:,}</span>원', "num muted"),
-                (f'<span class="ska-num">{r["annual_net_benefit_krw"]:,}</span>원', net_cls),
-                (f'<span class="ska-num">{r["picking_rate_pct"]:.2f}%</span>', "num"),
-            ])
-        _render_html_table(headers, top_rows)
+            headers = [
+                ("순위", "center"),
+                ("카드명", ""),
+                ("유형", "center"),
+                ("월 혜택", "num"),
+                ("연회비", "num"),
+                ("연 순혜택", "num"),
+                ("피킹률", "num"),
+            ]
+            top_rows = []
+            for i, r in enumerate(top10, 1):
+                label = _display_card_title(r["issuer"], r["name"])
+                type_kr = CARD_TYPE_LABELS.get(str(r["type"]), str(r["type"]))
+                net_cls = "num accent" if i == 1 else "num"
+                top_rows.append([
+                    (f'<span class="ska-num">{i}</span>', "center muted"),
+                    (html.escape(label), ""),
+                    (html.escape(type_kr), "center muted"),
+                    (f'<span class="ska-num">{r["monthly_benefit_krw"]:,}</span>원', "num"),
+                    (f'<span class="ska-num">{r["annual_fee_domestic"]:,}</span>원', "num muted"),
+                    (f'<span class="ska-num">{r["annual_net_benefit_krw"]:,}</span>원', net_cls),
+                    (f'<span class="ska-num">{r["picking_rate_pct"]:.2f}%</span>', "num"),
+                ])
+            _render_html_table(headers, top_rows)
 
-    if synergy:
-        st.markdown('<div class="ska-section-label">투카드 시너지 TOP 3 (기존 유지 + 신규 1장)</div>', unsafe_allow_html=True)
-        headers = [
-            ("유지 카드", ""),
-            ("신규 추천 카드", ""),
-            ("월 배분(유지/신규)", "num"),
-            ("합산 연 순혜택", "num"),
-            ("원카드 대비", "num"),
-        ]
-        syn_rows = []
-        for s in synergy[:3]:
-            new_label = _display_card_title(s["new_card_issuer"], s["new_card_name"])
-            diff = s["gain_vs_best_single_krw"]
-            diff_cls = "num accent" if diff > 0 else "num muted"
-            syn_rows.append([
-                (html.escape(s["keep_card_name"]), ""),
-                (html.escape(new_label), ""),
-                (f'<span class="ska-num">{s["keep_monthly_spend_krw"]:,} / {s["new_monthly_spend_krw"]:,}</span>원', "num muted"),
-                (f'<span class="ska-num">{s["annual_net_benefit_krw"]:,}</span>원', "num"),
-                (f'<span class="ska-num">{diff:+,}</span>원', diff_cls),
-            ])
-        _render_html_table(headers, syn_rows)
+        if synergy:
+            st.markdown('<div class="ska-section-label">투카드 시너지 TOP 3 (기존 유지 + 신규 1장)</div>', unsafe_allow_html=True)
+            headers = [
+                ("유지 카드", ""),
+                ("신규 추천 카드", ""),
+                ("월 배분(유지/신규)", "num"),
+                ("합산 연 순혜택", "num"),
+                ("원카드 대비", "num"),
+            ]
+            syn_rows = []
+            for s in synergy[:3]:
+                new_label = _display_card_title(s["new_card_issuer"], s["new_card_name"])
+                diff = s["gain_vs_best_single_krw"]
+                diff_cls = "num accent" if diff > 0 else "num muted"
+                syn_rows.append([
+                    (html.escape(s["keep_card_name"]), ""),
+                    (html.escape(new_label), ""),
+                    (f'<span class="ska-num">{s["keep_monthly_spend_krw"]:,} / {s["new_monthly_spend_krw"]:,}</span>원', "num muted"),
+                    (f'<span class="ska-num">{s["annual_net_benefit_krw"]:,}</span>원', "num"),
+                    (f'<span class="ska-num">{diff:+,}</span>원', diff_cls),
+                ])
+            _render_html_table(headers, syn_rows)
 
 
 def _render_payload(kind: str | None, payload: dict[str, Any] | None) -> None:
@@ -1440,8 +1502,15 @@ def _compact_offline_summary(kind: str, payload: dict[str, Any]) -> str:
         return "보유 카드별 당월 할인한도 사용률과 전월 인정실적 현황입니다."
     if kind == "history":
         top = payload.get("single_top") or []
+        base_net = (payload.get("baseline") or {}).get("annual_net_benefit_krw", 0)
         if top:
-            return f"최근 3개월 소비 패턴 기준 원카드 1위는 **{top[0]['name']}**(연 순혜택 **{top[0]['annual_net_benefit_krw']:,}원**)입니다."
+            s1 = top[0]
+            gain = s1["annual_net_benefit_krw"] - base_net
+            title = _display_card_title(s1.get("issuer", ""), s1.get("name", ""))
+            return (
+                f"현재 보유 카드(연 **{base_net:,}원**) 대신 **{title}** 1장으로 바꾸면 "
+                f"연 **{s1['annual_net_benefit_krw']:,}원**으로 현재보다 **연 {gain:+,}원** 더 이득입니다."
+            )
         return "최근 3개월 결제 내역 기반 카드 추천 결과입니다."
     return ""
 
