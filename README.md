@@ -18,7 +18,7 @@ smart-card-chatbot/
 ├── engine.py                  # KNIME CSV 로더 + 동적 실적·함정·한도·원카드/투카드 엔진
 ├── collect_cards.py           # korean-card-catalog 기반 공식 카드 크롤러
 ├── test_engine.py             # 단위 테스트
-├── colab_demo.ipynb           # Google Colab + localtunnel 3셀 실행 노트북
+├── colab_demo.ipynb           # Google Colab + cloudflared 3셀 실행 노트북
 ├── requirements.txt
 └── data/
     ├── cards/
