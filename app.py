@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib
+matplotlib.use("Agg")
 import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
@@ -24,18 +25,14 @@ from PIL import Image
 import chatbot
 import engine
 
-matplotlib.use("Agg")
 BASE_DIR = Path(__file__).resolve().parent
 
-# Warm Paper Ledger & Deep Forest Palette
-PAPER_BG = "#F7F4EE"
+# Warm Paper Ledger & Deep Forest Palette (Matplotlib Chart)
 PAPER_CARD = "#FDFBF7"
-PAPER_RAISED = "#EFE9DF"
 INK_PRIMARY = "#1F1B16"
 INK_SECONDARY = "#5E554A"
 INK_MUTED = "#7B7266"
 ACCENT_FOREST = "#1B5E43"
-SEMANTIC_WARN = "#A14A14"
 CHART_BAR_MUTED = "#CFC7BA"
 CHART_GRID = "#E5DDD0"
 
@@ -61,7 +58,6 @@ LEDGER_THEME_CSS = """<style>
     --line-dashed: rgba(31, 27, 22, 0.18);
 
     --accent: #1B5E43;
-    --accent-soft: rgba(27, 94, 67, 0.08);
     --on-accent: #FDFBF7;
 
     --warn: #A14A14;
@@ -243,7 +239,7 @@ footer {
     border-radius: var(--radius-card) !important;
     corner-shape: squircle;
     box-shadow: var(--shadow-card);
-    padding: 22px 24px !important;
+    padding: 22px !important;
     margin-bottom: 16px;
     gap: 16px;
     align-items: flex-start;
@@ -317,11 +313,27 @@ footer {
     line-height: 1.7;
     font-variant-numeric: tabular-nums;
     min-width: 0;
-    padding-top: 2px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
 }
 
-[data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stChatMessageContent"] {
-    padding-top: 0 !important;
+[data-testid="stChatMessageContent"] [data-testid="stVerticalBlock"] > :last-child [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
+}
+
+[data-testid="stChatMessageContent"] [data-testid="stVerticalBlock"] > :last-child [data-testid="stMarkdownContainer"] > :last-child {
+    margin-bottom: 0 !important;
+}
+
+[data-testid="stChatMessage"]:not(:has([aria-label="Chat message from user"])) [data-testid="stChatMessageContent"] [data-testid="stVerticalBlock"] > :first-child [data-testid="stMarkdownContainer"] > p:first-child {
+    margin-top: -5px !important;
+}
+
+[data-testid="stChatMessage"]:not(:has([aria-label="Chat message from user"])) [data-testid="stChatMessageContent"] [data-testid="stVerticalBlock"] > :last-child [data-testid="stMarkdownContainer"] > p:last-child,
+[data-testid="stChatMessage"]:not(:has([aria-label="Chat message from user"])) [data-testid="stChatMessageContent"] [data-testid="stVerticalBlock"] > :last-child [data-testid="stMarkdownContainer"] > ul:last-child,
+[data-testid="stChatMessage"]:not(:has([aria-label="Chat message from user"])) [data-testid="stChatMessageContent"] [data-testid="stVerticalBlock"] > :last-child [data-testid="stMarkdownContainer"] > ol:last-child {
+    margin-bottom: -7px !important;
 }
 
 [data-testid="stChatMessageContent"] p {
@@ -330,7 +342,7 @@ footer {
 }
 
 [data-testid="stChatMessageContent"] p:last-child {
-    margin-bottom: 0;
+    margin-bottom: 0 !important;
 }
 
 [data-testid="stChatMessageContent"] h3,
@@ -806,12 +818,6 @@ footer {
     font-size: 14px !important;
 }
 
-.ska-offline-note {
-    font-size: 12px;
-    color: var(--ink-muted);
-    margin-top: 8px;
-}
-
 /* 9. Seamless Edge-to-Edge Warm Paper Composer Dock (Squircle Input) */
 [data-testid="stBottom"],
 [data-testid="stBottom"] > div,
@@ -881,16 +887,21 @@ footer {
 
 
 def _load_dotenv() -> None:
-    """추가 패키지 없이 .env 파일의 KEY=VALUE를 환경변수로 로드합니다."""
+    """추가 패키지 없이 .env 파일 및 Streamlit Cloud Secrets를 환경변수로 로드합니다."""
     env_path = BASE_DIR / ".env"
-    if not env_path.exists():
-        return
-    for raw in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+    if env_path.exists():
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+    try:
+        for key in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+            if key in st.secrets and not os.environ.get(key):
+                os.environ[key] = str(st.secrets[key]).strip()
+    except Exception:
+        pass
 
 
 def _configure_korean_font() -> None:
@@ -1450,7 +1461,16 @@ def _handle_turn(
     # 1) 온라인 결제화면 캡처 이미지 첨부 처리
     if uploaded_file is not None:
         st.session_state.pop("pending_payment", None)
-        pil_img = Image.open(uploaded_file)
+        try:
+            if hasattr(uploaded_file, "seek"):
+                uploaded_file.seek(0)
+            pil_img = Image.open(uploaded_file)
+        except Exception:
+            return (
+                "첨부된 이미지를 읽지 못했습니다. PNG·JPG·WEBP 형식의 올바른 결제 화면 캡처를 다시 첨부해 주세요.",
+                "direct",
+                None,
+            )
         parsed = chatbot.parse_online_checkout_image(
             pil_img,
             client=bot.client,
@@ -1674,7 +1694,6 @@ def main() -> None:
             st.markdown(reply_text)
             bot.record_turn(chatbot.SmartCardChatbot._build_prompt(display_user, ctx), reply_text)
         else:
-            raw_chunks: list[str] = []
             gen = bot.reply_stream(display_user, engine_context=ctx)
             first_chunk = next(gen, "")
             if payload and first_chunk.startswith("> **[데모 폴백 모드]**"):
@@ -1684,11 +1703,8 @@ def main() -> None:
             else:
                 def _rest_stream():
                     if first_chunk:
-                        raw_chunks.append(first_chunk)
                         yield first_chunk
-                    for part in gen:
-                        raw_chunks.append(part)
-                        yield part
+                    yield from gen
 
                 reply_text = str(st.write_stream(_rest_stream()) or "")
 

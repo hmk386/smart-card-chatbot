@@ -135,7 +135,7 @@ def _is_safe_public_url(url: str) -> bool:
         return False
     try:
         ip = ipaddress.ip_address(host)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
     except ValueError:
         return "." in host
 
@@ -145,28 +145,39 @@ def _safe_fetch_html(url: str) -> str:
     target = url
     for _ in range(2):
         resp = requests.get(target, headers=HEADERS, timeout=5, allow_redirects=False, stream=True)
-        if resp.status_code in {301, 302, 303, 307, 308}:
-            loc = resp.headers.get("Location", "")
-            next_url = urljoin(target, loc) if loc else ""
-            if not next_url or not _is_safe_public_url(next_url):
+        try:
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                loc = resp.headers.get("Location", "")
+                next_url = urljoin(target, loc) if loc else ""
+                if not next_url or not _is_safe_public_url(next_url):
+                    return ""
+                target = next_url
+                continue
+            if resp.status_code != 200:
                 return ""
-            target = next_url
-            continue
-        if resp.status_code != 200:
-            return ""
-        enc = "euc-kr" if "euc-kr" in resp.headers.get("Content-Type", "").lower() else (getattr(resp, "encoding", None) or "utf-8")
-        if hasattr(resp, "iter_content"):
-            chunks = []
-            size = 0
-            for chunk in resp.iter_content(chunk_size=16_384):
-                if not chunk:
-                    continue
-                chunks.append(chunk)
-                size += len(chunk)
-                if size >= MAX_HTML_BYTES:
-                    break
-            return b"".join(chunks).decode(enc, errors="replace")
-        return getattr(resp, "text", "")[:MAX_HTML_BYTES]
+            ctype = resp.headers.get("Content-Type", "").lower()
+            raw_enc = getattr(resp, "encoding", None) or ""
+            if "euc-kr" in ctype or "cp949" in ctype:
+                enc = "euc-kr"
+            elif not raw_enc or raw_enc.lower() == "iso-8859-1":
+                enc = "utf-8"
+            else:
+                enc = raw_enc
+            if hasattr(resp, "iter_content"):
+                chunks = []
+                size = 0
+                for chunk in resp.iter_content(chunk_size=16_384):
+                    if not chunk:
+                        continue
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= MAX_HTML_BYTES:
+                        break
+                return b"".join(chunks).decode(enc, errors="replace")
+            return getattr(resp, "text", "")[:MAX_HTML_BYTES]
+        finally:
+            if hasattr(resp, "close"):
+                resp.close()
     return ""
 
 
@@ -205,6 +216,8 @@ def extract_amount_krw(text: str) -> int:
 
 
 def _parse_amount_value(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
     if isinstance(val, (int, float)):
         return max(0, int(round(val)))
     s = str(val or "").strip()
@@ -703,7 +716,6 @@ class SmartCardChatbot:
         self.temperature = CHAT_TEMPERATURE
         self.max_history_turns = MAX_HISTORY_TURNS
         self.history: list[dict[str, str]] = []
-        self.chat = None
         self.is_demo_fallback = self.client is None or types is None
         self.last_error = ""
 

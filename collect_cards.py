@@ -136,7 +136,10 @@ def discover_detail_targets(issuer: str, html: str, bypass: dict[str, str]) -> l
     if "KB국민" in issuer:
         kb_tpl = bypass.get("KB국민카드", "https://m.kbcard.com/c/{cooperationcode}")
         for el in soup.find_all(attrs={"onclick": re.compile(r"fnVwCardDetail\('\d+'\)")}):
-            code = re.search(r"fnVwCardDetail\('(\d+)'\)", el.get("onclick", "")).group(1)
+            m_code = re.search(r"fnVwCardDetail\('(\d+)'\)", el.get("onclick", ""))
+            if not m_code:
+                continue
+            code = m_code.group(1)
             if code in seen:
                 continue
             seen.add(code)
@@ -275,7 +278,7 @@ def parse_card_detail(target: dict, status: int, enc: str, html: str) -> tuple[d
     t_cap = [c for _, c in pairs] + [0, 0, 0]
 
     # 실적 제외 항목 + '혜택받은 거래' 함정 탐지
-    excl_src = " ".join(clean(h.parent.get_text(" ")) for h in soup.find_all(["h3", "h4"]) if "실적 제외" in h.get_text()) or body
+    excl_src = " ".join(clean(h.parent.get_text(" ")) for h in soup.find_all(["h3", "h4"]) if h.parent and "실적 제외" in h.get_text()) or body
     excl = [lbl for lbl, kws in EXCLUDED if any(k in excl_src for k in kws)]
     trap = bool(re.search(r"(할인\s*받은\s*(?:이용건|거래|매출)|혜택\s*(?:받은|적용)\s*(?:거래|매출|이용건))", excl_src))
     if trap:

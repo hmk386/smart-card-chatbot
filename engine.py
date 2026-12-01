@@ -152,7 +152,7 @@ def load_catalog(
             "performance_min_krw": max(0, _to_int(row.get("performance_min_krw"))),
             "performance_tiers": tiers,
             "performance_excluded": excluded,
-            "excludes_benefited_tx": "혜택받은 거래" in excluded or bool(row.get("excludes_benefited_tx") is True),
+            "excludes_benefited_tx": "혜택받은 거래" in excluded or str(row.get("excludes_benefited_tx") or "").strip().lower() == "true",
             "monthly_cap_krw": max(0, _to_int(row.get("monthly_cap_krw"))),
             "monthly_cap_notes": _clean_str(row.get("monthly_cap_notes")),
             "reward_schedule_method": _clean_str(row.get("reward_schedule_method")) or "청구할인",
@@ -241,6 +241,12 @@ def with_persona_cards(
     merged_benefits = {k: list(v) for k, v in benefits_map.items()}
     for spec in specs:
         cid = spec["card_id"]
+        raw_caveats = spec.get("caveats")
+        caveats = (
+            [str(x).strip() for x in raw_caveats if str(x).strip()]
+            if isinstance(raw_caveats, list)
+            else [x.strip() for x in _clean_str(raw_caveats).split("|") if x.strip()]
+        )
         merged_cards[cid] = {
             "card_id": cid,
             "issuer": spec.get("issuer", ""),
@@ -258,7 +264,7 @@ def with_persona_cards(
             "monthly_cap_notes": spec.get("monthly_cap_notes", ""),
             "reward_schedule_method": spec.get("reward_schedule_method", ""),
             "summary": spec.get("summary", ""),
-            "caveats": spec.get("caveats", ""),
+            "caveats": caveats,
             "extracted_at": "",
             "extraction_confidence": 1.0,
         }

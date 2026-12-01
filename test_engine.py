@@ -40,6 +40,7 @@ class TestCatalogAndPersonaIntegrity(unittest.TestCase):
         self.assertEqual(len(p["owned_card_ids"]), 2)
         for cid in p["owned_card_ids"]:
             self.assertIn(cid, all_cards)
+            self.assertIsInstance(all_cards[cid]["caveats"], list)
         csv_str = engine.transactions_to_csv(p["transactions"])
         restored = engine.transactions_from_csv(csv_str)
         self.assertEqual(len(restored), len(p["transactions"]))
@@ -252,13 +253,14 @@ class TestChatbotParsersAndFallback(unittest.TestCase):
         self.assertEqual(res_html["price_krw"], 0)
         self.assertEqual(res_html["price_status"], "not_found")
 
-        # 3) 내부 IP / 비허용 스킴 SSRF 차단 + 302 내부 리다이렉트 차단
-        for bad in ("http://127.0.0.1:8000/admin", "http://localhost/test", "file:///etc/passwd"):
+        # 3) 내부 IP / 비허용 스킴 SSRF 차단 + 302 내부 리다이렉트 차단 + 응답 close 보장
+        for bad in ("http://127.0.0.1:8000/admin", "http://localhost/test", "http://0.0.0.0/admin", "file:///etc/passwd"):
             with self.assertRaises(ValueError):
                 chatbot.parse_online_url(bad)
-        redirect_resp = SimpleNamespace(status_code=302, headers={"Location": "http://127.0.0.1:8501/secret"})
+        redirect_resp = MagicMock(status_code=302, headers={"Location": "http://127.0.0.1:8501/secret"})
         with patch("chatbot.requests.get", return_value=redirect_resp):
             res_redir = chatbot.parse_online_url("https://redirect.example.kr/go")
+        redirect_resp.close.assert_called_once()
         self.assertEqual(res_redir["source"], "fallback")
         self.assertEqual(res_redir["price_krw"], 0)
         self.assertEqual(res_redir["price_status"], "blocked")
