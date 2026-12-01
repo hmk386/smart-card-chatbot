@@ -18,7 +18,6 @@ smart-card-chatbot/
 ├── engine.py                  # KNIME CSV 로더 + 동적 실적·함정·한도·원카드/투카드 엔진
 ├── collect_cards.py           # korean-card-catalog 기반 공식 카드 크롤러
 ├── test_engine.py             # 단위 테스트
-├── colab_demo.ipynb           # Google Colab + cloudflared 3셀 실행 노트북
 ├── packages.txt               # Streamlit Community Cloud 한글 폰트(fonts-nanum)
 ├── requirements.txt
 └── data/
@@ -47,5 +46,4 @@ smart-card-chatbot/
    python -m unittest test_engine.py -v
    streamlit run app.py
    ```
-3. Google Colab 시연: `colab_demo.ipynb`를 Colab에서 열어 3개 셀을 순서대로 실행합니다.
-4. Streamlit Community Cloud 배포: 저장소 연결 후 Main file path를 `app.py`로 지정하고, App settings → Secrets에 `GOOGLE_API_KEY = "your_gemini_api_key"`를 등록합니다(`packages.txt`로 한글 폰트 `fonts-nanum` 자동 설치, 키 미설정 시 데모 폴백 동작).
+3. Streamlit Community Cloud 배포: 저장소 연결 후 Main file path를 `app.py`로 지정하고, App settings → Secrets에 `GOOGLE_API_KEY = "your_gemini_api_key"`를 등록합니다(`packages.txt`로 한글 폰트 `fonts-nanum` 자동 설치, 키 미설정 시 데모 폴백 동작).
