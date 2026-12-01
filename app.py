@@ -1151,7 +1151,7 @@ def _render_performance_payload(payload: dict[str, Any]) -> None:
 
     recent = payload.get("recent_transactions", [])
     if recent:
-        with st.expander(f"최근 원시 결제 내역 ({len(recent)}건)"):
+        with st.expander(f"최근 카드 결제 내역 ({len(recent)}건)"):
             headers = [
                 ("일자", ""),
                 ("가맹점", ""),
