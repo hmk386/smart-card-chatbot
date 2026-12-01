@@ -1,6 +1,6 @@
 """Smart Card Advisor 순수 계산 엔진 (네트워크·UI 의존성 0%).
 
-KNIME 정제 CSV 2종(data/cards_cleaned.csv, data/benefits_cleaned.csv)만을
+KNIME 정제 CSV 2종(data/cards/cards_cleaned.csv, data/cards/benefits_cleaned.csv)만을
 단일 진실 원천(SSOT)으로 읽어 아래 5가지를 런타임에 동적 계산합니다:
 1. 카탈로그 로드 및 파싱 노이즈 방어
 2. 원시 마이데이터 로드 및 CSV 입출력
@@ -23,6 +23,8 @@ import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
+CARDS_DIR = DATA_DIR / "cards"
+MYDATA_DIR = DATA_DIR / "mydata"
 
 FUEL_PRICE_PER_LITER = 1650
 PERF_DEFENSE_THRESHOLD_KRW = 100_000
@@ -111,8 +113,8 @@ def load_catalog(
     benefits_source: Any = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """KNIME 정제 CSV 2종(기본 경로 또는 업로드 파일)을 로드·정규화합니다."""
-    c_src = _seek_zero(cards_source) if cards_source is not None else DATA_DIR / "cards_cleaned.csv"
-    b_src = _seek_zero(benefits_source) if benefits_source is not None else DATA_DIR / "benefits_cleaned.csv"
+    c_src = _seek_zero(cards_source) if cards_source is not None else CARDS_DIR / "cards_cleaned.csv"
+    b_src = _seek_zero(benefits_source) if benefits_source is not None else CARDS_DIR / "benefits_cleaned.csv"
 
     cards_df = pd.read_csv(c_src)
     benefits_df = pd.read_csv(b_src)
@@ -213,8 +215,8 @@ def load_catalog(
 def load_persona(path_or_key: str | Path = "A") -> dict[str, Any]:
     """원시 마이데이터 페르소나 JSON 로드 (사전 계산 정답 필드 금지 검증 포함)."""
     key_map = {
-        "A": DATA_DIR / "persona_a_student.json",
-        "persona_a_student": DATA_DIR / "persona_a_student.json",
+        "A": MYDATA_DIR / "persona_a_student.json",
+        "persona_a_student": MYDATA_DIR / "persona_a_student.json",
     }
     path = key_map.get(str(path_or_key), Path(path_or_key))
     data = json.loads(path.read_text(encoding="utf-8"))

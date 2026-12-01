@@ -1,0 +1,37 @@
+# smart-card-advisor — Warm Paper Ledger & Deep Forest Theme
+[theme]
+base = "light"
+primaryColor = "#1B5E43"
+backgroundColor = "#F7F4EE"
+secondaryBackgroundColor = "#FDFBF7"
+textColor = "#1F1B16"
+linkColor = "#1B5E43"
+linkUnderline = false
+borderColor = "#E2DCD2"
+dataframeBorderColor = "#E2DCD2"
+dataframeHeaderBackgroundColor = "#EFE9DF"
+dataframeHeaderTextColor = "#5E554A"
+codeBackgroundColor = "#EFE9DF"
+codeTextColor = "#1F1B16"
+baseRadius = "0.75rem"
+buttonRadius = "0.5rem"
+baseFontSize = 15
+showWidgetBorder = false
+metricValueFontSize = "1.5rem"
+metricValueFontWeight = 500
+greenColor = "#1B5E43"
+greenTextColor = "#154B35"
+greenBackgroundColor = "#E8F1EC"
+yellowColor = "#A14A14"
+yellowTextColor = "#7C370E"
+yellowBackgroundColor = "#F6ECE4"
+redColor = "#B42318"
+redTextColor = "#891B12"
+redBackgroundColor = "#F9E9E7"
+grayColor = "#5E554A"
+grayTextColor = "#5E554A"
+grayBackgroundColor = "#EFE9DF"
+chartCategoricalColors = ["#1B5E43", "#7B7266", "#A69E92", "#C9C0B3", "#A14A14"]
+
+[client]
+toolbarMode = "minimal"

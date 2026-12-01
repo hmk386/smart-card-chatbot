@@ -2,7 +2,7 @@
 
 issuers.md에서 통합 1차 소스(여신금융협회)와 카드사별 공식 카탈로그 URL,
 fetch 실패 시 모바일/UTF-8 우회 URL을 직접 읽어 순회하고
-data/cards_raw.csv, data/benefits_raw.csv를 생성합니다.
+data/cards/cards_raw.csv, data/cards/benefits_raw.csv를 생성합니다.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import requests
 from bs4 import BeautifulSoup
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = BASE_DIR / "data" / "cards"
 ISSUERS_MD = BASE_DIR.parent / "opensource_project" / "korean-card-catalog" / "references" / "issuers.md"
 TODAY = date.today().isoformat()
 MAX_PER_ISSUER = 15
@@ -467,7 +467,7 @@ def main() -> None:
         w.writeheader()
         w.writerows(benefits)
 
-    print(f"\n저장 완료: data/cards_raw.csv ({len(cards)}종), data/benefits_raw.csv ({len(benefits)}건)")
+    print(f"\n저장 완료: data/cards/cards_raw.csv ({len(cards)}종), data/cards/benefits_raw.csv ({len(benefits)}건)")
 
 
 if __name__ == "__main__":

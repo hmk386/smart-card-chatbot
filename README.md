@@ -1,29 +1,33 @@
-# Smart Card Advisor — 합리적 소비를 돕는 AI 카드 추천 챗봇
+# smart-card-advisor — 합리적 소비를 돕는 AI 카드 추천 챗봇
 
 강원대학교 AI융합학과 **오픈소스프로그래밍** 기말 프로젝트입니다.
-PC KNIME으로 정제한 국내 인기 카드 CSV 2종(`data/cards_cleaned.csv`, `data/benefits_cleaned.csv`)을 단일 데이터 소스로 삼아, **단일 챗봇 대화창**만으로 결제 전 보유 카드 비교·마이데이터 동적 실적 관리·원카드/투카드 순혜택 추천을 제공합니다.
+PC KNIME으로 정제한 국내 인기 카드 CSV 2종(`data/cards/cards_cleaned.csv`, `data/cards/benefits_cleaned.csv`)을 단일 데이터 소스로 삼아, 웜 페이퍼 원장 스타일의 단일 챗봇 대화창에서 결제 전 보유 카드 비교·마이데이터 동적 실적 관리·원카드/투카드 순혜택 추천을 제공합니다.
 
-## 핵심 기능 (모든 상호작용을 채팅 입력창에서 수행)
-1. **결제 전 보유 카드 최적 추천**: 온라인 URL(`https://smartstore.naver.com 40000원`), 오프라인 주소/상호/업종+금액(`스타벅스 1만원`, `춘천 효자동 음식점 2만원`), 또는 채팅 입력창 첨부로 온라인 결제화면 캡처 업로드
-2. **마이데이터 동적 실적·할인한도 조회**: `"내 실적 알려줘"`, `"마이데이터 보여줘"` 입력 시 보유 카드별 당월 할인한도 사용률(전가맹점 2% 카드 80%, 네이버페이 5% 카드 20%)·전월 인정 실적·약관 제외 금액 및 최근 결제 내역 표시
-3. **결제 내역 기반 카드 추천**: `"카드추천해줘"`, `"결제내역 분석해줘"` 입력 시 카테고리별 소비 차트, 연회비 차감 원카드 TOP 10, 투카드(기존 유지 + 신규 1장) 시너지 분석 제공
+## 핵심 기능 (단일 챗봇 인터페이스)
+1. **결제 전 보유 카드 최적 추천**: 온라인 상품 URL(자동 가격 추출 및 미확인 시 금액 재질의), 오프라인 주소/상호/업종, 또는 채팅 입력창 이미지 첨부(결제화면 캡처)를 통해 보유 카드별 예상 할인액·실효 할인율·잔여 한도를 비교합니다.
+2. **마이데이터 동적 실적·할인한도 조회**: 보유 카드별 당월 할인한도 사용률(전가맹점 2% 카드 80%, 네이버페이 5% 카드 20%)·전월 인정 실적·약관 제외 금액(혜택받은 거래 함정 포함) 및 최근 원시 결제 내역을 제공합니다.
+3. **결제 내역 기반 카드 추천**: 카테고리별 소비 차트, 연회비 차감 원카드 TOP 10, 투카드(기존 유지 + 신규 1장) 시너지 분석 및 멀티턴 맥락 기반 후속 질의를 지원합니다.
 
 ## 프로젝트 구조
 ```text
 smart-card-chatbot/
-├── app.py                     # 순수 챗봇 Streamlit 앱 (.env 자동 로드)
-├── chatbot.py                 # URL/캡처/오프라인 파서 + google-genai 챗봇·데모 폴백
+├── app.py                     # smart-card-advisor 순수 챗봇 Streamlit 앱
+├── .streamlit/
+│   └── config.toml            # 웜 페이퍼 원장·딥 포레스트 Streamlit 테마 설정
+├── chatbot.py                 # URL/가격/캡처/오프라인 파서 + google-genai 멀티턴 챗봇·데모 폴백
 ├── engine.py                  # KNIME CSV 로더 + 동적 실적·함정·한도·원카드/투카드 엔진
 ├── collect_cards.py           # korean-card-catalog 기반 공식 카드 크롤러
-├── test_engine.py             # 단위 테스트 (14건)
+├── test_engine.py             # 단위 테스트
 ├── colab_demo.ipynb           # Google Colab + localtunnel 3셀 실행 노트북
 ├── requirements.txt
 └── data/
-    ├── cards_raw.csv          # 원본 카드 (1,507종)
-    ├── benefits_raw.csv       # 원본 혜택 (6,516건)
-    ├── cards_cleaned.csv      # [SSOT 1] PC KNIME 정제 인기 카드 (100종, 9대 카드사)
-    ├── benefits_cleaned.csv   # [SSOT 2] PC KNIME 정제 유효 혜택 (327건)
-    └── persona_a_student.json # 페르소나 A 원시 마이데이터 (전가맹점 2% 80%·네이버페이 5% 20% 사용)
+    ├── cards/
+    │   ├── cards_raw.csv          # 원본 카드 (1,507종)
+    │   ├── benefits_raw.csv       # 원본 혜택 (6,516건)
+    │   ├── cards_cleaned.csv      # [SSOT 1] PC KNIME 정제 인기 카드 (100종, 9대 카드사)
+    │   └── benefits_cleaned.csv   # [SSOT 2] PC KNIME 정제 유효 혜택 (327건)
+    └── mydata/
+        └── persona_a_student.json # 페르소나 A 원시 마이데이터 (전가맹점 2% 80%·네이버페이 5% 20% 사용)
 ```
 
 ## PC KNIME 데이터 정제 요약

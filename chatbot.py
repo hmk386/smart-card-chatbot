@@ -25,6 +25,10 @@ except ImportError:  # pragma: no cover
 DEFAULT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
 DEFAULT_MODEL = DEFAULT_MODELS[0]
 MAX_HTML_BYTES = 256 * 1024
+CHAT_TEMPERATURE = 0.4
+MAX_HISTORY_TURNS = 20
+MIN_PRICE_KRW = 100
+MAX_PRICE_KRW = 50_000_000
 
 HEADERS = {
     "User-Agent": (
@@ -33,12 +37,13 @@ HEADERS = {
     )
 }
 
-SYSTEM_INSTRUCTION = """당신은 '슬기로운 카드생활(Smart Card Advisor)' AI 소비 코치입니다.
+SYSTEM_INSTRUCTION = """당신은 'smart-card-advisor' AI 소비 코치입니다.
 반드시 다음 원칙을 지켜 한국어로 간결하고 친절하게 답변하세요:
 1. 제공된 [엔진 계산 결과]의 숫자(예상 할인액, 실효 할인율, 인정 실적, 제외 금액, 연간 순혜택, 피킹률)만 정확히 인용하고 임의로 숫자를 지어내지 마세요.
 2. 카드사의 광고 문구('최대 X만원') 대신 소비 패턴 기준 실효 수치와 약관 함정('혜택받은 거래' 실적 제외, 공과금·상품권 제외, 보수 추정 한도 여부)을 정직하게 알리세요.
 3. 카드 신청을 강권하지 말고, 최종 가입 전 카드사 공식 약관을 확인하도록 안내하세요.
-4. 핵심 결론(추천 카드 1순위와 예상 절약액)을 맨 앞에 1~2문장으로 제시하세요."""
+4. 핵심 결론(추천 카드 1순위와 예상 절약액)을 맨 앞에 1~2문장으로 제시하세요.
+5. 이전 대화 이력의 맥락을 반드시 유지하여 후속 질문에 주제를 바꾸지 말고 이어서 답변하세요."""
 
 DOMAIN_MAP: dict[str, tuple[str, str]] = {
     "coupang.com": ("쿠팡", "온라인쇼핑"),
@@ -237,12 +242,145 @@ def list_available_models(api_key: str = "") -> list[str]:
     return list(DEFAULT_MODELS)
 
 
+def _parse_valid_price(val: Any) -> int:
+    """가격 후보 값을 KRW 정수로 파싱하고 정상 범위(100원~5천만원)를 검증합니다."""
+    if isinstance(val, bool) or val is None:
+        return 0
+    if isinstance(val, (int, float)):
+        amt = int(round(val))
+    else:
+        s = str(val).strip()
+        if not s:
+            return 0
+        # 소수점 표기(예: "29900.00")가 100배 오파싱되지 않도록 우선 처리
+        cleaned = re.sub(r"[,\s원₩]|KRW", "", s, flags=re.I)
+        if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
+            amt = int(round(float(cleaned)))
+        else:
+            amt = extract_amount_krw(s)
+            if amt == 0:
+                m = re.search(r"([1-9][0-9,]{2,})", s)
+                amt = int(m.group(1).replace(",", "")) if m else 0
+    return amt if MIN_PRICE_KRW <= amt <= MAX_PRICE_KRW else 0
+
+
+def _extract_price_from_jsonld_obj(obj: Any) -> int:
+    """JSON-LD 객체/배열에서 KRW 상품 가격(offers.price, lowPrice, price)을 재귀 추출합니다."""
+    if isinstance(obj, list):
+        for item in obj:
+            found = _extract_price_from_jsonld_obj(item)
+            if found > 0:
+                return found
+        return 0
+    if not isinstance(obj, dict):
+        return 0
+    currency = obj.get("priceCurrency")
+    if currency and str(currency).upper() not in {"KRW", "WON", "₩"}:
+        return 0
+    if "offers" in obj:
+        found = _extract_price_from_jsonld_obj(obj["offers"])
+        if found > 0:
+            return found
+    for key in ("price", "lowPrice", "highPrice"):
+        if key in obj:
+            amt = _parse_valid_price(obj[key])
+            if amt > 0:
+                return amt
+    for key, val in obj.items():
+        if key != "offers" and isinstance(val, (dict, list)):
+            found = _extract_price_from_jsonld_obj(val)
+            if found > 0:
+                return found
+    return 0
+
+
+def _visible_text(soup: BeautifulSoup, limit: int = 1000) -> str:
+    """script/style을 제외한 가시 텍스트를 최대 limit자까지 추출합니다."""
+    parts: list[str] = []
+    total = 0
+    for text in soup.stripped_strings:
+        parent = getattr(text, "parent", None)
+        if parent and parent.name in {"script", "style", "noscript"}:
+            continue
+        parts.append(text)
+        total += len(text) + 1
+        if total >= limit:
+            break
+    return _clean(" ".join(parts))[:limit]
+
+
+def _extract_price_from_html(soup: BeautifulSoup, html: str) -> int:
+    """메타 태그 -> JSON-LD -> HTML 가격 패턴 순으로 상품 가격(KRW)을 추출합니다."""
+    # 1) OpenGraph / Schema.org 가격 메타 태그
+    curr_meta = soup.find("meta", attrs={"property": re.compile(r"^(?:product|og):price:currency$", re.I)})
+    meta_currency = (curr_meta.get("content") or "").strip().upper() if curr_meta else ""
+    if not meta_currency or meta_currency in {"KRW", "WON", "₩"}:
+        for attrs in (
+            {"property": "product:price:amount"},
+            {"property": "og:price:amount"},
+            {"itemprop": "price"},
+        ):
+            tag = soup.find("meta", attrs=attrs)
+            if tag:
+                amt = _parse_valid_price(tag.get("content"))
+                if amt > 0:
+                    return amt
+        for tag in soup.find_all(attrs={"itemprop": "price"}):
+            amt = _parse_valid_price(tag.get("content") or tag.get_text(" "))
+            if amt > 0:
+                return amt
+
+    # 2) application/ld+json 구조화 데이터
+    for script in soup.find_all("script", attrs={"type": re.compile(r"application/ld\+json", re.I)}):
+        raw = (script.string or script.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        amt = _extract_price_from_jsonld_obj(data)
+        if amt > 0:
+            return amt
+
+    # 3) 쇼핑몰 SSR JSON 가격 키 및 가격 표시 요소·라벨 폴백
+    m_js = re.search(
+        r'"(?:discountedSalePrice|salePrice|finalPrice|sellPrice|productPrice|goodsPrice)"\s*:\s*"?([1-9]\d{2,7}(?:\.\d+)?)"?',
+        html,
+    )
+    if m_js:
+        amt = _parse_valid_price(m_js.group(1))
+        if amt > 0:
+            return amt
+
+    skip_attr = re.compile(r"ship|deliv|coupon|point|save|origin|before|strike|discount|mileage|benefit", re.I)
+    for tag in soup.find_all(True):
+        attr_str = " ".join(tag.get("class") or []) + " " + str(tag.get("id") or "")
+        if "price" not in attr_str.lower() or skip_attr.search(attr_str):
+            continue
+        txt = _clean(tag.get_text(" "))
+        if len(txt) > 60:
+            continue
+        m_won = re.search(r"([1-9]\d{0,2}(?:,\d{3})+|\d{3,8})\s*원", txt)
+        if m_won:
+            amt = _parse_valid_price(m_won.group(1))
+            if amt > 0:
+                return amt
+
+    body_text = _visible_text(soup, limit=1500)
+    m_label = re.search(r"(?:판매가|할인가|최종가|결제가|상품가|가격)\s*[:：]?\s*([1-9]\d{0,2}(?:,\d{3})+|\d{3,8})\s*원", body_text)
+    if m_label:
+        return _parse_valid_price(m_label.group(1))
+    return 0
+
+
 def parse_online_url(
     url: str,
     client: Any = None,
     model_name: str = DEFAULT_MODEL,
+    fetch_price: bool = True,
 ) -> dict[str, Any]:
-    """온라인 결제처 URL을 도메인 사전 -> requests+BS4 크롤링 -> Gemini JSON 순으로 판별합니다."""
+    """온라인 결제처 URL을 도메인 사전·HTML 크롤링·Gemini JSON으로 판별하고 상품 가격을 추출합니다."""
     cleaned_url = (url or "").strip()
     if not cleaned_url:
         raise ValueError("URL을 입력해 주세요.")
@@ -252,56 +390,97 @@ def parse_online_url(
         raise ValueError("허용되지 않은 URL입니다. 공개 http/https 웹 주소만 입력해 주세요.")
 
     host = (urlparse(cleaned_url).hostname or "").lower()
+    domain_match: tuple[str, str] | None = None
     for domain, (merchant, cat) in DOMAIN_MAP.items():
         if host == domain or host.endswith("." + domain):
-            return {
-                "merchant_name": merchant,
-                "category": cat,
-                "channel": "online",
-                "source": "domain",
-                "raw_title": merchant,
-                "url": cleaned_url,
-            }
+            domain_match = (merchant, cat)
+            break
 
+    if domain_match and not fetch_price:
+        return {
+            "merchant_name": domain_match[0],
+            "category": domain_match[1],
+            "channel": "online",
+            "source": "domain",
+            "raw_title": domain_match[0],
+            "url": cleaned_url,
+            "price_krw": 0,
+            "price_status": "not_found",
+        }
+
+    html = ""
     raw_title = ""
     snippet = ""
+    visible = ""
+    price_krw = 0
+    price_status = "not_found"
+
     try:
         html = _safe_fetch_html(cleaned_url)
-        if html:
-            soup = BeautifulSoup(html, "html.parser")
-            og = soup.find("meta", property="og:title")
-            desc = soup.find("meta", attrs={"name": "description"})
-            h1 = soup.find("h1")
-            raw_title = _clean(
-                (og.get("content") if og else "")
-                or (soup.title.text if soup.title else "")
-                or (h1.get_text(" ") if h1 else "")
-            )
-            snippet = f"{raw_title} {_clean(desc.get('content') if desc else '')}"
     except Exception:
-        pass
+        html = ""
 
-    matched_kw, cat = classify_merchant_text(snippet or host)
-    merchant_name = (raw_title.split("|")[0].split("-")[0].strip()[:30] if raw_title else "") or matched_kw or host
-    source = "html" if raw_title else "fallback"
+    if html:
+        soup = BeautifulSoup(html, "html.parser")
+        og = soup.find("meta", property="og:title")
+        desc = soup.find("meta", attrs={"name": "description"})
+        h1 = soup.find("h1")
+        raw_title = _clean(
+            (og.get("content") if og else "")
+            or (soup.title.text if soup.title else "")
+            or (h1.get_text(" ") if h1 else "")
+        )
+        snippet = f"{raw_title} {_clean(desc.get('content') if desc else '')}".strip()
+        if fetch_price:
+            price_krw = _extract_price_from_html(soup, html)
+            if price_krw > 0:
+                price_status = "html"
+            elif client is not None and types is not None:
+                visible = _visible_text(soup, limit=800)
+    elif fetch_price:
+        price_status = "blocked"
 
-    if cat == "기타" and client is not None and types is not None and (raw_title or snippet):
+    if domain_match:
+        merchant_name, cat = domain_match
+        source = "domain"
+        raw_title = raw_title or merchant_name
+    else:
+        matched_kw, cat = classify_merchant_text(snippet or host)
+        merchant_name = (raw_title.split("|")[0].split("-")[0].strip()[:30] if raw_title else "") or matched_kw or host
+        source = "html" if raw_title else "fallback"
+
+    need_cat = (not domain_match) and cat == "기타" and bool(raw_title or snippet)
+    need_price = fetch_price and bool(html) and price_krw == 0 and bool(visible or snippet)
+    if client is not None and types is not None and (need_cat or need_price):
         try:
-            prompt = (
-                f"다음 웹사이트 정보에서 가맹점명과 표준 카테고리({', '.join(engine.VALID_CATEGORIES)})를 "
-                f'JSON {{"merchant_name": "...", "category": "..."}}로 반환하세요.\n'
-                f"URL: {cleaned_url}\n정보: {snippet[:300]}"
-            )
+            if need_cat:
+                prompt = (
+                    f"다음 웹사이트 정보에서 가맹점명, 표준 카테고리({', '.join(engine.VALID_CATEGORIES)}), "
+                    "실제 상품 1개의 판매가(KRW 정수, 명확하지 않으면 0)를 "
+                    'JSON {"merchant_name": "...", "category": "...", "price_krw": 0}로 반환하세요.\n'
+                    f"URL: {cleaned_url}\n정보: {(snippet + ' ' + visible).strip()[:600]}"
+                )
+            else:
+                prompt = (
+                    "다음 웹페이지 텍스트에서 실제 상품 1개의 판매가(KRW 정수)만 추출해 "
+                    'JSON {"price_krw": 0}으로 반환하세요. 배송비·적립금·쿠폰은 제외하고 명확한 가격이 없으면 0을 반환하세요.\n'
+                    f"URL: {cleaned_url}\n정보: {(snippet + ' ' + visible).strip()[:600]}"
+                )
             r = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
             )
             parsed = _parse_llm_json(r.text)
-            if parsed.get("category") in engine.VALID_CATEGORIES:
+            if need_cat and parsed.get("category") in engine.VALID_CATEGORIES:
                 cat = parsed["category"]
                 merchant_name = _clean(parsed.get("merchant_name")) or merchant_name
                 source = "gemini"
+            if need_price:
+                amt = _parse_valid_price(parsed.get("price_krw"))
+                if amt > 0:
+                    price_krw = amt
+                    price_status = "gemini"
         except Exception:
             pass
 
@@ -312,6 +491,8 @@ def parse_online_url(
         "source": source,
         "raw_title": raw_title,
         "url": cleaned_url,
+        "price_krw": price_krw,
+        "price_status": price_status,
     }
 
 
@@ -495,8 +676,10 @@ def format_history_context(
         "| :---: | --- | :---: | ---: | ---: | ---: | ---: |",
     ]
     for i, r in enumerate(single_top[:5], 1):
+        card_label = r["name"] if r["issuer"] in r["name"] else f"{r['issuer']} {r['name']}"
+        type_kr = {"credit": "신용", "check": "체크"}.get(r["type"], r["type"])
         lines.append(
-            f"| {i} | {r['issuer']} {r['name']} | {r['type']} | {r['monthly_benefit_krw']:,}원 | "
+            f"| {i} | {card_label} | {type_kr} | {r['monthly_benefit_krw']:,}원 | "
             f"{r['annual_fee_domestic']:,}원 | **{r['annual_net_benefit_krw']:,}원** | {r['picking_rate_pct']:.2f}% |"
         )
     if two_top:
@@ -517,87 +700,125 @@ class SmartCardChatbot:
         self.api_key = _resolve_api_key(api_key)
         self.model_name = model_name or DEFAULT_MODEL
         self.client = _create_client(self.api_key)
+        self.temperature = CHAT_TEMPERATURE
+        self.max_history_turns = MAX_HISTORY_TURNS
+        self.history: list[dict[str, str]] = []
         self.chat = None
-        self.is_demo_fallback = self.client is None
+        self.is_demo_fallback = self.client is None or types is None
         self.last_error = ""
-        self._init_chat()
-
-    def _init_chat(self) -> None:
-        if self.client is None or types is None:
-            self.is_demo_fallback = True
-            self.chat = None
-            return
-        try:
-            self.chat = self.client.chats.create(
-                model=self.model_name,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.3,
-                    max_output_tokens=1024,
-                ),
-            )
-            self.is_demo_fallback = False
-        except Exception as exc:
-            self.last_error = f"{exc.__class__.__name__}: {exc}"
-            self.is_demo_fallback = True
-            self.chat = None
 
     def reset(self) -> None:
+        self.history = []
         self.last_error = ""
-        self._init_chat()
+        self.is_demo_fallback = self.client is None or types is None
+
+    def record_turn(self, user_text: str, assistant_text: str) -> None:
+        """직접 응답·되묻기 턴을 포함한 대화 이력을 멀티턴 히스토리에 저장합니다."""
+        u_text = (user_text or "").strip()
+        a_text = (assistant_text or "").strip()
+        if not u_text and not a_text:
+            return
+        if u_text:
+            self.history.append({"role": "user", "text": u_text})
+        if a_text:
+            self.history.append({"role": "model", "text": a_text})
+        max_entries = self.max_history_turns * 2
+        if len(self.history) > max_entries:
+            self.history = self.history[-max_entries:]
+
+    def _chat_config(self) -> Any:
+        return types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            temperature=self.temperature,
+            max_output_tokens=1024,
+        )
+
+    def _build_contents(self, current_prompt: str) -> list[Any]:
+        """누적 이력과 현재 프롬프트를 Gemini 멀티턴 Content 목록으로 구성합니다."""
+        entries = list(self.history) + [{"role": "user", "text": current_prompt}]
+        merged: list[dict[str, str]] = []
+        for item in entries:
+            role = item.get("role", "user")
+            text = (item.get("text") or "").strip()
+            if not text:
+                continue
+            if not merged and role != "user":
+                continue
+            if merged and merged[-1]["role"] == role:
+                merged[-1]["text"] += "\n\n" + text
+            else:
+                merged.append({"role": role, "text": text})
+        return [
+            types.Content(role=m["role"], parts=[types.Part.from_text(text=m["text"])])
+            for m in merged
+        ]
 
     @staticmethod
     def _build_prompt(user_message: str, engine_context: str) -> str:
         return f"[엔진 계산 결과]\n{engine_context}\n\n[사용자 질문]\n{user_message}" if engine_context else user_message
 
     def _build_fallback_reply(self, user_message: str, engine_context: str) -> str:
-        header = "> **[데모 폴백 모드]** Gemini API 키 미입력 또는 일시 오류로 Python 계산 엔진 기반 코칭을 제공합니다.\n\n"
+        header = "> **[데모 폴백 모드]** Gemini API 키 미입력 또는 일시 오류로 Python 계산 엔진 기반 결과를 표시합니다.\n\n"
         if engine_context:
-            return (
-                f"{header}{engine_context}\n\n"
-                "추가로 결제처 URL·금액(예: `스타벅스 1만원`), `실적 확인`, `결제내역 분석해서 카드 추천해줘`를 입력해 보세요."
-            )
+            return f"{header}{engine_context}"
         return (
-            f"{header}입력하신 내용(`{user_message[:60]}`)을 확인했습니다.\n"
-            "아래 예시처럼 질문하시면 보유 카드 비교와 소비 내역 분석을 바로 계산해 드립니다:\n"
-            "- 결제 전 비교: `스타벅스 1만원`, `https://www.coupang.com 45000원`\n"
-            "- 실적·함정 확인: `내 실적 알려줘`, `마이데이터 보여줘`\n"
-            "- 최적 카드 추천: `카드추천해줘`, `결제내역 분석해줘`"
+            f"{header}입력하신 내용(`{user_message[:60]}`)을 확인했습니다. "
+            "현재 데모 폴백 모드에서는 계산 엔진 결과를 기준으로 안내합니다."
         )
 
     def reply(self, user_message: str, engine_context: str = "") -> str:
         """단일 문자열 응답을 반환합니다(일시 오류 시 해당 턴만 폴백 후 다음 턴 자동 복구)."""
-        if self.is_demo_fallback or self.chat is None:
-            return self._build_fallback_reply(user_message, engine_context)
+        prompt = self._build_prompt(user_message, engine_context)
+        if self.is_demo_fallback or self.client is None or types is None:
+            fallback = self._build_fallback_reply(user_message, engine_context)
+            self.record_turn(prompt, fallback)
+            return fallback
 
         try:
-            resp = self.chat.send_message(self._build_prompt(user_message, engine_context))
+            resp = self.client.models.generate_content(
+                model=self.model_name,
+                contents=self._build_contents(prompt),
+                config=self._chat_config(),
+            )
             self.last_error = ""
             text = (getattr(resp, "text", "") or "").strip()
-            return text or self._build_fallback_reply(user_message, engine_context)
+            if text:
+                self.record_turn(prompt, text)
+                return text
+            return self._build_fallback_reply(user_message, engine_context)
         except Exception as exc:
             self.last_error = f"{exc.__class__.__name__}: {exc}"
             return self._build_fallback_reply(user_message, engine_context)
 
     def reply_stream(self, user_message: str, engine_context: str = "") -> Iterator[str]:
         """Streamlit st.write_stream()용 스트리밍 제너레이터(오류 시 자동 복구)."""
-        if self.is_demo_fallback or self.chat is None:
-            yield self._build_fallback_reply(user_message, engine_context)
+        prompt = self._build_prompt(user_message, engine_context)
+        if self.is_demo_fallback or self.client is None or types is None:
+            fallback = self._build_fallback_reply(user_message, engine_context)
+            self.record_turn(prompt, fallback)
+            yield fallback
             return
 
-        emitted = False
+        chunks: list[str] = []
         try:
-            for chunk in self.chat.send_message_stream(self._build_prompt(user_message, engine_context)):
+            for chunk in self.client.models.generate_content_stream(
+                model=self.model_name,
+                contents=self._build_contents(prompt),
+                config=self._chat_config(),
+            ):
                 part = getattr(chunk, "text", "") or ""
                 if part:
-                    emitted = True
+                    chunks.append(part)
                     yield part
             self.last_error = ""
-            if not emitted:
+            full_text = "".join(chunks).strip()
+            if full_text:
+                self.record_turn(prompt, full_text)
+            else:
                 yield self._build_fallback_reply(user_message, engine_context)
         except Exception as exc:
             self.last_error = f"{exc.__class__.__name__}: {exc}"
-            if emitted:
+            if chunks:
                 yield "\n\n*(응답 중 일시 오류가 발생했습니다. 다시 시도해 주세요.)*"
             else:
                 yield self._build_fallback_reply(user_message, engine_context)
